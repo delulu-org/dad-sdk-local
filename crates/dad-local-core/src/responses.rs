@@ -170,7 +170,7 @@ pub struct StreamItem {
     /// Reported seeders for ranking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeders: Option<u64>,
-    /// Tracker announce URLs (`udp://`, `https://`, `wss://`, `ws://`).
+    /// Tracker announce URLs (`udp://`, `http://`, `https://`, `wss://`, `ws://`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trackers: Option<Vec<String>>,
 
@@ -477,7 +477,7 @@ fn is_tracker_url(value: &str) -> bool {
     };
     matches!(
         scheme.to_ascii_lowercase().as_str(),
-        "udp" | "tcp" | "wss" | "ws" | "https"
+        "udp" | "tcp" | "wss" | "ws" | "https" | "http"
     ) && !rest.is_empty()
     && !value.chars().any(|c| c.is_whitespace())
 }
@@ -640,7 +640,7 @@ pub fn validate_stream_item(item: &Value) -> Validation {
                         if !ok {
                             errors.push(
                                 "'trackers' must contain only usable announce URLs - expected \
-                                 udp://, https://, wss://, or ws://"
+                                 udp://, http://, https://, wss://, or ws://"
                                     .to_string(),
                             );
                             break;
@@ -1213,7 +1213,11 @@ mod tests {
 
         // trackers must be usable announce URLs.
         let mut good_trackers = base.clone();
-        good_trackers["trackers"] = json!(["udp://tracker.example.org:1337/announce", "wss://tracker.example.com"]);
+        good_trackers["trackers"] = json!([
+            "udp://tracker.example.org:1337/announce",
+            "http://tracker.example.org:80/announce",
+            "wss://tracker.example.com"
+        ]);
         assert!(validate_stream_item(&good_trackers).valid);
         let mut bad_trackers = base.clone();
         bad_trackers["trackers"] = json!(["not a url"]);
