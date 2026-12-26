@@ -48,7 +48,9 @@ impl GetMetaHandler for DemoOpen {
             imdb_id: Some("tt0111113".to_string()),
             overall_imdb_rating: Some(8.8),
             episode_imdb_ratings: None,
-            trailers: Some(vec!["https://cdn.example.com/trailer.mp4".to_string()]),
+            tomatometer: Some(79),
+            popcornmeter: Some(96),
+            metacritic_score: Some(67),
         }))
     }
 }

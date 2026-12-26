@@ -63,13 +63,14 @@ fn generate_main_rs(scaffold: &Scaffold) -> String {
             r#"impl GetMetaHandler for Addon {
     async fn get_meta(&self, _request: DadRequest) -> Result<Option<MetaResponse>, DadError> {
         // Fill in ONLY what TMDB does not already carry: IMDb id, overall IMDb rating,
-        // season episode ratings, and trailers.
-        // The first trailer URL is the default the client plays.
+        // season episode ratings, Tomatometer, Popcornmeter, and Metacritic score.
         Ok(Some(MetaResponse {
             imdb_id: Some("tt0111113".to_string()),
             overall_imdb_rating: Some(8.8),
             episode_imdb_ratings: None,
-            trailers: Some(vec!["https://cdn.example.com/trailer.mp4".to_string()]),
+            tomatometer: Some(79),
+            popcornmeter: Some(96),
+            metacritic_score: Some(67),
         }))
     }
 }

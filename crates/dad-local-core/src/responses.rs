@@ -399,11 +399,15 @@ pub struct MetaResponse {
     /// `None` when unknown.
     #[serde(default, alias = "episodeImdbRatings", skip_serializing_if = "Option::is_none")]
     pub episode_imdb_ratings: Option<BTreeMap<u32, f64>>,
-    /// Official trailer URLs, ordered by preference — the FIRST entry is the
-    /// default. HTTPS only. Empty/absent = no trailer. One adaptive URL per
-    /// title; quality selection is the client player's job.
+    /// Title-level Rotten Tomatoes Tomatometer (critics) score as an integer 0..=100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trailers: Option<Vec<String>>,
+    pub tomatometer: Option<u8>,
+    /// Title-level Rotten Tomatoes Popcornmeter (audience) score as an integer 0..=100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popcornmeter: Option<u8>,
+    /// Title-level Metacritic score as an integer 0..=100.
+    #[serde(default, alias = "metacriticScore", skip_serializing_if = "Option::is_none")]
+    pub metacritic_score: Option<u8>,
 }
 
 /// The subtitle container formats the contract recognizes (dad-sdk 3.0.1
@@ -858,29 +862,50 @@ pub fn validate_meta_response(raw: &Value) -> Validation {
             json_type_name(other)
         )),
     }
-    match obj.get("trailers") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(trailers)) => {
-            for (i, trailer) in trailers.iter().enumerate() {
-                match trailer.as_str() {
-                    Some(url) if is_https_url(url) => {}
-                    Some(url) => errors.push(format!(
-                        "trailers[{i}] must be an HTTPS URL - got '{url}'"
-                    )),
-                    None => errors.push(format!(
-                        "trailers[{i}] must be a string - got {}",
-                        json_type_name(trailer)
-                    )),
-                }
-            }
-        }
-        Some(_) => errors.push("'trailers' must be an array of HTTPS URL strings".to_string()),
-    }
+    validate_int_percent_rating(obj, "tomatometer", None, &mut errors);
+    validate_int_percent_rating(obj, "popcornmeter", None, &mut errors);
+    validate_int_percent_rating(obj, "metacritic_score", Some("metacriticScore"), &mut errors);
 
     if errors.is_empty() {
         Validation::ok()
     } else {
         Validation::fail(errors)
+    }
+}
+
+fn validate_int_percent_rating(
+    obj: &serde_json::Map<String, Value>,
+    field: &str,
+    camel_alias: Option<&str>,
+    errors: &mut Vec<String>,
+) {
+    let raw = obj
+        .get(field)
+        .or_else(|| camel_alias.and_then(|a| obj.get(a)));
+    match raw {
+        None | Some(Value::Null) => {}
+        Some(Value::Number(n)) => {
+            // Accept exact whole-integer JSON numbers in 0..=100 (reject floats like 85.5).
+            if let Some(u) = n.as_u64() {
+                if u > 100 {
+                    errors.push(format!(
+                        "'{field}' must be between 0 and 100 inclusive (received {u})"
+                    ));
+                }
+            } else if let Some(i) = n.as_i64() {
+                errors.push(format!(
+                    "'{field}' must be between 0 and 100 inclusive (received {i})"
+                ));
+            } else {
+                errors.push(format!(
+                    "'{field}' must be an integer - normalize string/float ratings (e.g. parse) before returning"
+                ));
+            }
+        }
+        Some(other) => errors.push(format!(
+            "'{field}' must be an integer - normalize string/float ratings (e.g. parse) before returning - got {}",
+            json_type_name(other)
+        )),
     }
 }
 
@@ -1252,11 +1277,13 @@ mod tests {
         assert!(validate_meta_response(&json!(null)).valid);
         assert!(validate_meta_response(&json!({})).valid);
 
-        // Valid overall_imdb_rating + trailers
+        // Valid overall_imdb_rating + RT/Metacritic scores
         let good = json!({
             "imdb_id": "tt0137523",
             "overall_imdb_rating": 8.8,
-            "trailers": ["https://example.com/t.mp4"]
+            "tomatometer": 79,
+            "popcornmeter": 96,
+            "metacritic_score": 67
         });
         assert!(validate_meta_response(&good).valid);
 
@@ -1325,9 +1352,16 @@ mod tests {
         assert!(!res_ep_under.valid);
         assert!(res_ep_under.errors[0].contains("between 0.0 and 10.0 inclusive"));
 
-        // Trailers validation
-        let http_trailer = json!({ "trailers": ["http://example.com/t.mp4"] });
-        assert!(!validate_meta_response(&http_trailer).valid);
+        // Title-level 0..=100 integer ratings validation
+        for field in ["tomatometer", "popcornmeter", "metacritic_score"] {
+            assert!(validate_meta_response(&json!({ field: 0 })).valid);
+            assert!(validate_meta_response(&json!({ field: 100 })).valid);
+            assert!(!validate_meta_response(&json!({ field: -1 })).valid);
+            assert!(!validate_meta_response(&json!({ field: 101 })).valid);
+            assert!(!validate_meta_response(&json!({ field: 85.5 })).valid);
+            assert!(!validate_meta_response(&json!({ field: "85" })).valid);
+        }
+        assert!(validate_meta_response(&json!({ "metacriticScore": 84 })).valid);
 
         // MetaResponse typed roundtrip test
         let mut ep_map = BTreeMap::new();
@@ -1337,12 +1371,17 @@ mod tests {
             imdb_id: Some("tt0137523".to_string()),
             overall_imdb_rating: Some(8.8),
             episode_imdb_ratings: Some(ep_map),
-            trailers: Some(vec!["https://example.com/t.mp4".to_string()]),
+            tomatometer: Some(79),
+            popcornmeter: Some(96),
+            metacritic_score: Some(67),
         };
         let serialized = serde_json::to_value(&typed_meta).unwrap();
         assert_eq!(serialized["overall_imdb_rating"], json!(8.8));
         assert_eq!(serialized["episode_imdb_ratings"]["1"], json!(8.5));
         assert_eq!(serialized["episode_imdb_ratings"]["2"], json!(9.1));
+        assert_eq!(serialized["tomatometer"], json!(79));
+        assert_eq!(serialized["popcornmeter"], json!(96));
+        assert_eq!(serialized["metacritic_score"], json!(67));
         assert!(validate_meta_response(&serialized).valid);
 
         // DadRequest validate_for_meta tests

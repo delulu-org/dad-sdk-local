@@ -46,7 +46,7 @@ pub const DAD_CAPABILITIES: [DadCapability; 4] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DadCapability {
-    /// Metadata enrichment (IMDb id/rating, trailers).
+    /// Metadata enrichment (IMDb id/ratings, Rotten Tomatoes, Metacritic).
     Meta,
     /// Directly-playable or proxied stream URLs.
     DirectStream,
