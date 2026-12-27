@@ -382,6 +382,52 @@ impl From<TorrentStreamItem> for StreamItem {
 // ============================================================================
 
 /// Meta enrichment — fills ONLY what TMDB doesn't already carry. Every field
+/// Rotten Tomatoes Tomatometer editorial badge state (not deterministically
+/// derivable from `score` alone because `certified_fresh` has volume/buffer rules).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TomatometerState {
+    /// Below 60% positive critic reviews.
+    Rotten,
+    /// 60%+ positive critic reviews (not Certified Fresh).
+    Fresh,
+    /// Editorial Certified Fresh designation.
+    CertifiedFresh,
+}
+
+/// Rotten Tomatoes Popcornmeter audience badge state (not deterministically
+/// derivable from `score` alone because `verified_hot` requires verified ticket volume/buffers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PopcornmeterState {
+    /// Below 60% positive audience ratings (spilled bucket).
+    Tipped,
+    /// 60%+ positive audience ratings (full bucket, not Verified Hot).
+    Full,
+    /// Verified Hot designation.
+    VerifiedHot,
+}
+
+/// Title-level Rotten Tomatoes Tomatometer rating (`score` 0..=100 and required `state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub struct TomatometerRating {
+    /// Critics score as an integer 0..=100.
+    pub score: u8,
+    /// Editorial badge state.
+    pub state: TomatometerState,
+}
+
+/// Title-level Rotten Tomatoes Popcornmeter rating (`score` 0..=100 and required `state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub struct PopcornmeterRating {
+    /// Audience score as an integer 0..=100.
+    pub score: u8,
+    /// Audience badge state.
+    pub state: PopcornmeterState,
+}
+
 /// optional; `None`/absent means "unknown / not found".
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
@@ -399,12 +445,12 @@ pub struct MetaResponse {
     /// `None` when unknown.
     #[serde(default, alias = "episodeImdbRatings", skip_serializing_if = "Option::is_none")]
     pub episode_imdb_ratings: Option<BTreeMap<u32, f64>>,
-    /// Title-level Rotten Tomatoes Tomatometer (critics) score as an integer 0..=100.
+    /// Title-level Rotten Tomatoes Tomatometer (critics) rating (`score` 0..=100 and required `state`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tomatometer: Option<u8>,
-    /// Title-level Rotten Tomatoes Popcornmeter (audience) score as an integer 0..=100.
+    pub tomatometer: Option<TomatometerRating>,
+    /// Title-level Rotten Tomatoes Popcornmeter (audience) rating (`score` 0..=100 and required `state`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub popcornmeter: Option<u8>,
+    pub popcornmeter: Option<PopcornmeterRating>,
     /// Title-level Metacritic score as an integer 0..=100.
     #[serde(default, alias = "metacriticScore", skip_serializing_if = "Option::is_none")]
     pub metacritic_score: Option<u8>,
@@ -862,14 +908,54 @@ pub fn validate_meta_response(raw: &Value) -> Validation {
             json_type_name(other)
         )),
     }
-    validate_int_percent_rating(obj, "tomatometer", None, &mut errors);
-    validate_int_percent_rating(obj, "popcornmeter", None, &mut errors);
+    validate_rt_rating(obj, "tomatometer", &["rotten", "fresh", "certified_fresh"], &mut errors);
+    validate_rt_rating(obj, "popcornmeter", &["tipped", "full", "verified_hot"], &mut errors);
     validate_int_percent_rating(obj, "metacritic_score", Some("metacriticScore"), &mut errors);
 
     if errors.is_empty() {
         Validation::ok()
     } else {
         Validation::fail(errors)
+    }
+}
+
+fn validate_rt_rating(
+    obj: &serde_json::Map<String, Value>,
+    field: &str,
+    allowed_states: &[&str],
+    errors: &mut Vec<String>,
+) {
+    match obj.get(field) {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(inner)) => {
+            for key in inner.keys() {
+                if key != "score" && key != "state" {
+                    errors.push(format!("'{field}' contains unknown field '{key}'"));
+                }
+            }
+            match inner.get("score") {
+                None | Some(Value::Null) => errors.push(format!(
+                    "'{field}.score' is required and must be an integer between 0 and 100 inclusive"
+                )),
+                Some(_) => validate_int_percent_rating_value(
+                    &format!("{field}.score"),
+                    inner.get("score"),
+                    errors,
+                ),
+            }
+            match inner.get("state").and_then(Value::as_str) {
+                Some(s) if allowed_states.contains(&s) => {}
+                _ => errors.push(format!(
+                    "'{field}.state' must be one of: {}",
+                    allowed_states.join(", ")
+                )),
+            }
+        }
+        Some(other) => errors.push(format!(
+            "'{field}' must be an object {{ score, state }} (e.g. {{ \"score\": 88, \"state\": \"{}\" }}) or null - got {}",
+            allowed_states[1],
+            json_type_name(other)
+        )),
     }
 }
 
@@ -882,6 +968,14 @@ fn validate_int_percent_rating(
     let raw = obj
         .get(field)
         .or_else(|| camel_alias.and_then(|a| obj.get(a)));
+    validate_int_percent_rating_value(field, raw, errors);
+}
+
+fn validate_int_percent_rating_value(
+    field: &str,
+    raw: Option<&Value>,
+    errors: &mut Vec<String>,
+) {
     match raw {
         None | Some(Value::Null) => {}
         Some(Value::Number(n)) => {
@@ -1281,8 +1375,8 @@ mod tests {
         let good = json!({
             "imdb_id": "tt0137523",
             "overall_imdb_rating": 8.8,
-            "tomatometer": 79,
-            "popcornmeter": 96,
+            "tomatometer": { "score": 79, "state": "certified_fresh" },
+            "popcornmeter": { "score": 96, "state": "verified_hot" },
             "metacritic_score": 67
         });
         assert!(validate_meta_response(&good).valid);
@@ -1352,15 +1446,32 @@ mod tests {
         assert!(!res_ep_under.valid);
         assert!(res_ep_under.errors[0].contains("between 0.0 and 10.0 inclusive"));
 
-        // Title-level 0..=100 integer ratings validation
-        for field in ["tomatometer", "popcornmeter", "metacritic_score"] {
-            assert!(validate_meta_response(&json!({ field: 0 })).valid);
-            assert!(validate_meta_response(&json!({ field: 100 })).valid);
-            assert!(!validate_meta_response(&json!({ field: -1 })).valid);
-            assert!(!validate_meta_response(&json!({ field: 101 })).valid);
-            assert!(!validate_meta_response(&json!({ field: 85.5 })).valid);
-            assert!(!validate_meta_response(&json!({ field: "85" })).valid);
+        // Title-level tomatometer / popcornmeter structured { score, state } validation
+        for state in ["rotten", "fresh", "certified_fresh"] {
+            assert!(validate_meta_response(&json!({ "tomatometer": { "score": 0, "state": state } })).valid);
+            assert!(validate_meta_response(&json!({ "tomatometer": { "score": 100, "state": state } })).valid);
         }
+        for state in ["tipped", "full", "verified_hot"] {
+            assert!(validate_meta_response(&json!({ "popcornmeter": { "score": 0, "state": state } })).valid);
+            assert!(validate_meta_response(&json!({ "popcornmeter": { "score": 100, "state": state } })).valid);
+        }
+        assert!(!validate_meta_response(&json!({ "tomatometer": 79 })).valid);
+        assert!(!validate_meta_response(&json!({ "popcornmeter": 96 })).valid);
+        assert!(!validate_meta_response(&json!({ "tomatometer": { "state": "fresh" } })).valid);
+        assert!(!validate_meta_response(&json!({ "tomatometer": { "score": 79 } })).valid);
+        assert!(!validate_meta_response(&json!({ "tomatometer": { "score": 79, "state": "hot" } })).valid);
+        assert!(!validate_meta_response(&json!({ "popcornmeter": { "score": 96, "state": "fresh" } })).valid);
+        assert!(!validate_meta_response(&json!({ "tomatometer": { "score": 101, "state": "fresh" } })).valid);
+        assert!(!validate_meta_response(&json!({ "tomatometer": { "score": 85.5, "state": "fresh" } })).valid);
+        assert!(!validate_meta_response(&json!({ "tomatometer": { "score": 79, "state": "fresh", "extra": 1 } })).valid);
+
+        // Title-level 0..=100 integer metacritic_score validation
+        assert!(validate_meta_response(&json!({ "metacritic_score": 0 })).valid);
+        assert!(validate_meta_response(&json!({ "metacritic_score": 100 })).valid);
+        assert!(!validate_meta_response(&json!({ "metacritic_score": -1 })).valid);
+        assert!(!validate_meta_response(&json!({ "metacritic_score": 101 })).valid);
+        assert!(!validate_meta_response(&json!({ "metacritic_score": 85.5 })).valid);
+        assert!(!validate_meta_response(&json!({ "metacritic_score": "85" })).valid);
         assert!(validate_meta_response(&json!({ "metacriticScore": 84 })).valid);
 
         // MetaResponse typed roundtrip test
@@ -1371,16 +1482,16 @@ mod tests {
             imdb_id: Some("tt0137523".to_string()),
             overall_imdb_rating: Some(8.8),
             episode_imdb_ratings: Some(ep_map),
-            tomatometer: Some(79),
-            popcornmeter: Some(96),
+            tomatometer: Some(TomatometerRating { score: 79, state: TomatometerState::CertifiedFresh }),
+            popcornmeter: Some(PopcornmeterRating { score: 96, state: PopcornmeterState::VerifiedHot }),
             metacritic_score: Some(67),
         };
         let serialized = serde_json::to_value(&typed_meta).unwrap();
         assert_eq!(serialized["overall_imdb_rating"], json!(8.8));
         assert_eq!(serialized["episode_imdb_ratings"]["1"], json!(8.5));
         assert_eq!(serialized["episode_imdb_ratings"]["2"], json!(9.1));
-        assert_eq!(serialized["tomatometer"], json!(79));
-        assert_eq!(serialized["popcornmeter"], json!(96));
+        assert_eq!(serialized["tomatometer"], json!({ "score": 79, "state": "certified_fresh" }));
+        assert_eq!(serialized["popcornmeter"], json!({ "score": 96, "state": "verified_hot" }));
         assert_eq!(serialized["metacritic_score"], json!(67));
         assert!(validate_meta_response(&serialized).valid);
 

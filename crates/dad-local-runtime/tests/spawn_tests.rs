@@ -76,8 +76,8 @@ fn meta_roundtrip() {
     assert_eq!(code, 0);
     assert_eq!(response["result"]["imdb_id"], json!("tt0111113"));
     assert_eq!(response["result"]["overall_imdb_rating"], json!(8.8));
-    assert_eq!(response["result"]["tomatometer"], json!(79));
-    assert_eq!(response["result"]["popcornmeter"], json!(96));
+    assert_eq!(response["result"]["tomatometer"], json!({"score": 79, "state": "certified_fresh"}));
+    assert_eq!(response["result"]["popcornmeter"], json!({"score": 96, "state": "verified_hot"}));
     assert_eq!(response["result"]["metacritic_score"], json!(67));
 }
 

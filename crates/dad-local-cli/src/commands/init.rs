@@ -68,8 +68,8 @@ fn generate_main_rs(scaffold: &Scaffold) -> String {
             imdb_id: Some("tt0111113".to_string()),
             overall_imdb_rating: Some(8.8),
             episode_imdb_ratings: None,
-            tomatometer: Some(79),
-            popcornmeter: Some(96),
+            tomatometer: Some(TomatometerRating { score: 79, state: TomatometerState::CertifiedFresh }),
+            popcornmeter: Some(PopcornmeterRating { score: 96, state: PopcornmeterState::VerifiedHot }),
             metacritic_score: Some(67),
         }))
     }
