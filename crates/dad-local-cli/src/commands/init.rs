@@ -153,10 +153,13 @@ fn generate_manifest_json(scaffold: &Scaffold) -> String {
         .map(|c| format!("\"{}\"", c.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
+    let name_json = serde_json::to_string(&scaffold.name).unwrap_or_else(|_| "\"\"".to_string());
+    let id_json = serde_json::to_string(&scaffold.id).unwrap_or_else(|_| "\"\"".to_string());
+    let binary_json = serde_json::to_string(&binary).unwrap_or_else(|_| "\"\"".to_string());
     format!(
         r#"{{
-  "id": "{id}",
-  "name": "{name}",
+  "id": {id_json},
+  "name": {name_json},
   "version": "0.1.0",
   "type": "local",
   "protocol_version": "2.0",
@@ -169,7 +172,7 @@ fn generate_manifest_json(scaffold: &Scaffold) -> String {
   "platform_assets": {{
     "{platform}": {{
       "download_url": "https://your-release-host.example.com/{binary}",
-      "binary_name": "{binary}",
+      "binary_name": {binary_json},
       "sha256": "",
       "entry_command": "rpc"
     }}
@@ -178,8 +181,6 @@ fn generate_manifest_json(scaffold: &Scaffold) -> String {
   "signature": ""
 }}
 "#,
-        id = scaffold.id,
-        name = scaffold.name,
         caps = caps,
         platform = platform,
         binary = binary,

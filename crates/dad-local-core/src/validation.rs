@@ -98,6 +98,10 @@ pub fn is_https_url(value: &str) -> bool {
     }
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
+    // Reject embedded credentials (https://user:pass@host/).
+    if authority.contains('@') {
+        return false;
+    }
     // "https://", "https://.", "https://.." etc. carry no real host.
     !authority.is_empty() && authority.chars().any(|c| c.is_ascii_alphanumeric())
 }
@@ -203,6 +207,7 @@ mod tests {
             "https:///path", "javascript:alert(1)",
             "https://ex ample.com", "ftp://example.com", "//example.com",
             "https://example.com\n", "file:///C:/evil.exe",
+            "https://user:pass@example.com/", "https://token@example.com/",
         ] {
             assert!(!is_https_url(bad), "expected '{bad}' invalid");
         }

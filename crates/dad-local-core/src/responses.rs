@@ -517,6 +517,49 @@ const TORRENT_ONLY_FIELDS: [&str; 6] = [
     "seeders",
 ];
 
+const FORBIDDEN_PROXY_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "upgrade",
+];
+
+fn is_valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-'
+                        | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+                )
+        })
+}
+
+fn has_header_ctl(s: &str) -> bool {
+    s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
+fn check_dual_key<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    snake: &str,
+    camel: &str,
+    errors: &mut Vec<String>,
+) -> Option<&'a Value> {
+    let s = obj.get(snake);
+    let c = obj.get(camel);
+    if s.is_some() && c.is_some() {
+        errors.push(format!("Specify either '{snake}' or '{camel}', not both"));
+    }
+    s.or(c)
+}
+
 fn is_info_hash(value: &str) -> bool {
     (value.len() == 40 || value.len() == 64) && value.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -587,14 +630,28 @@ pub fn validate_stream_item(item: &Value) -> Validation {
 
             // Proxy semantics. Presence-strict: `headers: null` is a value
             // the addon chose to send for a documented-inapplicable field.
-            let needs_proxy_true = obj.get("needs_proxy") == Some(&Value::Bool(true))
-                || obj.get("needsProxy") == Some(&Value::Bool(true));
+            let needs_proxy_val = check_dual_key(obj, "needs_proxy", "needsProxy", &mut errors);
+            let needs_proxy_true = needs_proxy_val == Some(&Value::Bool(true));
             if needs_proxy_true {
                 match obj.get("headers") {
                     Some(Value::Object(headers)) if !headers.is_empty() => {
                         for (key, value) in headers {
-                            if !value.is_string() {
-                                errors.push(format!("Header '{key}' must be a string value"));
+                            if !is_valid_header_name(key) || has_header_ctl(key) {
+                                errors.push(format!("Invalid HTTP header name '{key}'"));
+                                continue;
+                            }
+                            if FORBIDDEN_PROXY_HEADERS.contains(&key.to_ascii_lowercase().as_str()) {
+                                errors.push(format!(
+                                    "Forbidden proxy header '{key}' is not allowed in stream 'headers'"
+                                ));
+                                continue;
+                            }
+                            match value.as_str() {
+                                None => errors.push(format!("Header '{key}' must be a string value")),
+                                Some(v) if has_header_ctl(v) => errors.push(format!(
+                                    "Header '{key}' value must not contain CR, LF, or NUL characters"
+                                )),
+                                Some(_) => {}
                             }
                         }
                     }
@@ -637,7 +694,7 @@ pub fn validate_stream_item(item: &Value) -> Validation {
 
             // The strictest check in the whole stream contract: a wrong hash
             // downloads a completely different torrent.
-            let info_hash_val = obj.get("info_hash").or_else(|| obj.get("infoHash"));
+            let info_hash_val = check_dual_key(obj, "info_hash", "infoHash", &mut errors);
             match info_hash_val {
                 Some(Value::String(hash)) if !hash.trim().is_empty() => {
                     if !is_info_hash(hash) {
@@ -1272,6 +1329,23 @@ mod tests {
         assert!(!validate_stream_item(&proxied).valid); // empty
         proxied["headers"] = json!({ "Referer": "https://provider-a.example.com/", "User-Agent": "Mozilla/5.0" });
         assert!(validate_stream_item(&proxied).valid, "{}", validate_stream_item(&proxied));
+
+        // Forbidden hop-by-hop / transport headers rejected.
+        for bad_hdr in ["Host", "Content-Length", "Transfer-Encoding", "Connection", "Proxy-Authorization"] {
+            proxied["headers"] = json!({ bad_hdr: "x" });
+            assert!(!validate_stream_item(&proxied).valid, "expected '{bad_hdr}' rejected");
+        }
+        // CRLF / invalid header names rejected.
+        proxied["headers"] = json!({ "Referer": "https://ok.example/\r\nX-Injected: 1" });
+        assert!(!validate_stream_item(&proxied).valid);
+        proxied["headers"] = json!({ "Bad Name": "ok" });
+        assert!(!validate_stream_item(&proxied).valid);
+        // Dual snake_case + camelCase rejected.
+        let mut dual = ok.clone();
+        dual["needs_proxy"] = json!(true);
+        dual["needsProxy"] = json!(false);
+        dual["headers"] = json!({ "Referer": "https://ok.example/" });
+        assert!(!validate_stream_item(&dual).valid);
 
         // audio_languages is required.
         let mut missing_langs = ok.clone();
